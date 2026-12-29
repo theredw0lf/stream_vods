@@ -418,18 +418,40 @@ try {
             $StderrTask = $Script:FfmpegProcess.StandardError.ReadToEndAsync()
 
             # Keep WinForms tray events alive while FFmpeg streams
-            while (-not $Script:FfmpegProcess.HasExited -and $Script:IsRunning) {
+            while (-not $Script:FfmpegProcess.HasExited -and $Script:IsRunning -and -not $Script:SkipRequested) {
                 [System.Windows.Forms.Application]::DoEvents()
-                Start-Sleep -Milliseconds 200
+                Start-Sleep -Milliseconds 150
             }
 
-            $StderrOutput = $StderrTask.GetAwaiter().GetResult()
+            # Ensure FFmpeg is actually terminated if Skip/Exit was clicked
+            if (-not $Script:FfmpegProcess.HasExited) {
+                try {
+                    $Script:FfmpegProcess.Kill()
+                    [void]$Script:FfmpegProcess.WaitForExit(3000)
+                } catch {
+                    # Process already exited
+                }
+            }
+
+            # Wait at most 2 seconds for stderr pipe to close so Skip never hangs
+            $StderrOutput = ""
+            try {
+                if ($StderrTask.Wait(2000)) {
+                    $StderrOutput = $StderrTask.Result
+                }
+            } catch {
+                # Ignore pipe close errors on forced kill
+            }
+
             if (-not [string]::IsNullOrWhiteSpace($StderrOutput)) {
                 $Header = "`r`n--- [$((Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))] $($File.Name) ---`r`n"
                 Add-Content -Path $FfmpegLog -Value ($Header + $StderrOutput) -Encoding UTF8
             }
 
-            $ExitCode = $Script:FfmpegProcess.ExitCode
+            $ExitCode = if ($Script:FfmpegProcess.HasExited) { $Script:FfmpegProcess.ExitCode } else { -1 }
+            $Script:FfmpegProcess.Dispose()
+            $Script:FfmpegProcess = $null
+
             if ($Script:SkipRequested) {
                 Write-Log "Skipped '$($File.Name)'." "Cyan"
                 if (-not [string]::IsNullOrWhiteSpace($Script:NextVideoTarget)) {

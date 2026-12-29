@@ -70,22 +70,19 @@
 [CmdletBinding()]
 param(
     [string]$VodFolder   = "C:\VODs",
-    [string]$StreamUrl   = "rtmp://live.twitch.tv/app/YOUR_STREAM_KEY",
+    [string]$StreamUrl   = "rtmp://dfw.contribute.live-video.net/app/<YOUR STREAM KEY>",
     [int]$GpuIndex       = 0,
     [int]$Width          = 1920,
     [int]$Height         = 1080,
     [int]$Fps            = 60,
     [string]$Bitrate     = "4500k",
-    [string]$Preset      = "p2",
+    [string]$Preset      = "p4",
     [string]$StartVideo  = "",
     [switch]$Shuffle,
     [switch]$StartHidden,
     [switch]$SkipAudioCheck
 )
 
-# =====================================================================
-# ASSEMBLIES & WIN32 CONSOLE HELPER
-# =====================================================================
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
@@ -96,19 +93,20 @@ public static extern IntPtr GetConsoleWindow();
 public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 '@
 
-# =====================================================================
-# DERIVED CONFIGURATION & VALIDATION
-# =====================================================================
 $LogFolder   = Join-Path $VodFolder "logs"
 $Extensions  = @(".mp4", ".mkv", ".mov", ".flv", ".ts", ".webm")
-$KeyframeInt = $Fps * 2  # 2-second GOP interval required by most live platforms
-$BufSize     = $Bitrate  # 1x VBV buffer size for low-latency CBR pacing
+$KeyframeInt = $Fps * 2
+
+if ($Bitrate -match '^(\d+)([kKmM]?)$') {
+    $BufSize = ("{0}{1}" -f ([int]$Matches[1] * 2), $Matches[2])
+} else {
+    $BufSize = "9000k"
+}
 
 if (-not (Test-Path $LogFolder)) {
     New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null
 }
 
-# Shared state accessed by system tray event handlers
 $Script:IsRunning       = $true
 $Script:SkipRequested   = $false
 $Script:NextVideoTarget = $StartVideo
@@ -116,21 +114,15 @@ $Script:FfmpegProcess   = $null
 $Script:ConsoleVisible  = -not $StartHidden.IsPresent
 $Script:ConsoleHwnd     = [Console.WindowHelper]::GetConsoleWindow()
 
-# =====================================================================
-# HELPER FUNCTIONS
-# =====================================================================
 function Set-ConsoleVisibility {
     param([bool]$Visible)
     $Script:ConsoleVisible = $Visible
-    $ShowCmd = if ($Visible) { 5 } else { 0 } # 5 = SW_SHOW, 0 = SW_HIDE
+    $ShowCmd = if ($Visible) { 5 } else { 0 }
     [void][Console.WindowHelper]::ShowWindow($Script:ConsoleHwnd, $ShowCmd)
 }
 
 function Write-Log {
-    param(
-        [string]$Message,
-        [string]$Color = "Gray"
-    )
+    param([string]$Message, [string]$Color = "Gray")
     $Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $Line = "[$Timestamp] $Message"
     Write-Host $Line -ForegroundColor $Color
@@ -143,20 +135,14 @@ function Stop-ActiveFfmpeg {
         try {
             $Script:FfmpegProcess.Kill()
             [void]$Script:FfmpegProcess.WaitForExit(3000)
-        } catch {
-            # Process already exited
-        }
+        } catch { }
     }
 }
 
 function Test-HasAudioStream {
     param([string]$FilePath)
-    if ($SkipAudioCheck.IsPresent) {
-        return $true
-    }
-    if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-        return $true
-    }
+    if ($SkipAudioCheck.IsPresent) { return $true }
+    if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) { return $true }
     try {
         $probe = & ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "$FilePath" 2>$null
         return (-not [string]::IsNullOrWhiteSpace($probe))
@@ -174,38 +160,31 @@ function Wait-Responsive {
     }
 }
 
-# =====================================================================
-# PRE-FLIGHT CHECKS
-# =====================================================================
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Write-Log "ERROR: 'ffmpeg' was not found in PATH. Install FFmpeg and retry." "Red"
+    Write-Log "ERROR: 'ffmpeg' not found in PATH." "Red"
     exit 1
 }
-
 if (-not (Test-Path $VodFolder)) {
     Write-Log "ERROR: VodFolder '$VodFolder' does not exist." "Red"
     exit 1
 }
 
-# =====================================================================
-# SYSTEM TRAY INITIALIZATION
-# =====================================================================
+# Check once at startup whether this FFmpeg build supports -readrate_initial_burst (6.1+)
+$SupportsBurst = [bool]((& ffmpeg -hide_banner -h long 2>$null) | Select-String -SimpleMatch "readrate_initial_burst" -Quiet)
+
+# System Tray UI
 $TrayIcon = New-Object System.Windows.Forms.NotifyIcon
 $TrayIcon.Icon    = [System.Drawing.SystemIcons]::Application
 $TrayIcon.Text    = "24/7 VOD Streamer (GPU $GpuIndex)"
 $TrayIcon.Visible = $true
 
 $ContextMenu = New-Object System.Windows.Forms.ContextMenuStrip
-
-$StatusItem = $ContextMenu.Items.Add("Status: Initializing...")
+$StatusItem  = $ContextMenu.Items.Add("Status: Initializing...")
 $StatusItem.Enabled = $false
-
 [void]$ContextMenu.Items.Add("-")
 
 $ToggleItem = $ContextMenu.Items.Add("Show / Hide Console")
-$ToggleItem.Add_Click({
-    Set-ConsoleVisibility (-not $Script:ConsoleVisible)
-})
+$ToggleItem.Add_Click({ Set-ConsoleVisibility (-not $Script:ConsoleVisible) })
 
 $SkipItem = $ContextMenu.Items.Add("Skip Current Video")
 $SkipItem.Add_Click({
@@ -243,9 +222,7 @@ $JumpMenu.Add_DropDownOpening({
 [void]$ContextMenu.Items.Add($JumpMenu)
 
 $LogsItem = $ContextMenu.Items.Add("Open Logs Folder")
-$LogsItem.Add_Click({
-    Start-Process explorer.exe $LogFolder
-})
+$LogsItem.Add_Click({ Start-Process explorer.exe $LogFolder })
 
 [void]$ContextMenu.Items.Add("-")
 
@@ -258,19 +235,11 @@ $ExitItem.Add_Click({
 })
 
 $TrayIcon.ContextMenuStrip = $ContextMenu
-$TrayIcon.Add_DoubleClick({
-    Set-ConsoleVisibility (-not $Script:ConsoleVisible)
-})
+$TrayIcon.Add_DoubleClick({ Set-ConsoleVisibility (-not $Script:ConsoleVisible) })
 
-if ($StartHidden.IsPresent) {
-    Set-ConsoleVisibility $false
-}
+if ($StartHidden.IsPresent) { Set-ConsoleVisibility $false }
 
-# =====================================================================
-# MAIN 24/7 STREAM LOOP
-# =====================================================================
-Write-Log "Starting 24/7 VOD stream | GPU: $GpuIndex | Output: ${Width}x${Height}@${Fps}fps | CBR: $Bitrate | Preset: $Preset (LL)" "Cyan"
-Write-Log "Right-click the system tray icon to Hide/Show Console, Skip, Jump, Open Logs, or Exit." "DarkCyan"
+Write-Log "Starting 24/7 VOD stream | GPU: $GpuIndex | ${Width}x${Height}@${Fps}fps | CBR: $Bitrate (Buf: $BufSize) | Burst: $SupportsBurst" "Cyan"
 
 try {
     while ($Script:IsRunning) {
@@ -290,7 +259,6 @@ try {
             $Files = $Files | Get-Random -Count $Files.Count
         }
 
-        # Rotate playlist if -StartVideo or a tray Jump target is set
         if (-not [string]::IsNullOrWhiteSpace($Script:NextVideoTarget)) {
             $MatchIndex = -1
             for ($idx = 0; $idx -lt $Files.Count; $idx++) {
@@ -299,17 +267,14 @@ try {
                     break
                 }
             }
-
             if ($MatchIndex -ge 0) {
-                $TargetName = $Files[$MatchIndex].Name
-                Write-Log "Starting playback at '$TargetName'." "Cyan"
+                Write-Log "Starting playback at '$($Files[$MatchIndex].Name)'." "Cyan"
                 if ($MatchIndex -gt 0) {
                     $Files = @($Files[$MatchIndex..($Files.Count - 1)]) + @($Files[0..($MatchIndex - 1)])
                 }
             } else {
                 Write-Log "StartVideo match '$($Script:NextVideoTarget)' not found; starting from beginning." "Yellow"
             }
-
             $Script:NextVideoTarget = ""
         }
 
@@ -317,7 +282,6 @@ try {
             if (-not $Script:IsRunning) { break }
 
             $Script:SkipRequested = $false
-
             $ShortName       = if ($File.Name.Length -gt 40) { $File.Name.Substring(0, 37) + "..." } else { $File.Name }
             $StatusItem.Text = "Playing: $ShortName"
             $TrayIcon.Text   = "VOD: $ShortName"
@@ -325,22 +289,27 @@ try {
             $HasAudio  = Test-HasAudioStream -FilePath $File.FullName
             $FfmpegLog = Join-Path $LogFolder ("ffmpeg_{0}.log" -f (Get-Date -Format "yyyy-MM-dd"))
 
-            # Direct FFmpeg warning log via FFREPORT (level 24 = warnings/errors) without .NET pipe overhead
             $EscapedLogPath = $FfmpegLog.Replace('\', '/').Replace(':', '\:')
             $env:FFREPORT   = "file=${EscapedLogPath}:level=24"
 
             $ArgList = New-Object System.Collections.Generic.List[string]
             $ArgList.AddRange([string[]]@(
                 "-nostdin",
-                "-nostats", "-loglevel", "warning",
-                "-fflags", "+nobuffer+genpts",
-                "-re",
-                "-i", "`"$($File.FullName)`""
+                "-nostats", "-loglevel", "warning"
             ))
+
+            if ($SupportsBurst) {
+                $ArgList.AddRange([string[]]@("-readrate", "1", "-readrate_initial_burst", "3"))
+            } else {
+                $ArgList.Add("-re")
+            }
+
+            $ArgList.AddRange([string[]]@("-i", "`"$($File.FullName)`""))
 
             if (-not $HasAudio) {
                 Write-Log "No audio stream in '$($File.Name)'; injecting silent stereo track." "Yellow"
                 $ArgList.AddRange([string[]]@(
+                    "-re",
                     "-f", "lavfi",
                     "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                     "-shortest"
@@ -353,25 +322,31 @@ try {
 
             $ArgList.AddRange([string[]]@(
                 "-sws_flags", "fast_bilinear",
-                "-vf", $VideoFilter,
+                "-vf", "`"$VideoFilter`""
+            ))
+
+            if ($HasAudio) {
+                $ArgList.AddRange([string[]]@("-af", "`"aresample=async=1:first_pts=0`""))
+            }
+
+            $ArgList.AddRange([string[]]@(
                 "-c:v", "h264_nvenc",
                 "-gpu", "$GpuIndex",
                 "-preset", $Preset,
-                "-tune", "ll",
                 "-rc", "cbr",
-                "-rc-lookahead", "0",
-                "-bf", "0",
                 "-b:v", $Bitrate,
                 "-maxrate", $Bitrate,
                 "-bufsize", $BufSize,
                 "-g", "$KeyframeInt",
+                "-keyint_min", "$KeyframeInt",
+                "-no-scenecut", "1",
+                "-forced-idr", "1",
                 "-c:a", "aac",
                 "-b:a", "160k",
                 "-ar", "48000",
                 "-ac", "2",
                 "-max_muxing_queue_size", "1024",
                 "-flvflags", "no_duration_filesize",
-                "-flush_packets", "1",
                 "-f", "flv",
                 "`"$StreamUrl`""
             ))
@@ -389,11 +364,8 @@ try {
             $Script:FfmpegProcess = [System.Diagnostics.Process]::Start($Psi)
             try {
                 $Script:FfmpegProcess.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
-            } catch {
-                # Ignore if process exited immediately
-            }
+            } catch { }
 
-            # Keep WinForms tray events alive without any .NET pipe overhead
             while (-not $Script:FfmpegProcess.HasExited -and $Script:IsRunning -and -not $Script:SkipRequested) {
                 [System.Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 250
@@ -407,9 +379,7 @@ try {
 
             if ($Script:SkipRequested) {
                 Write-Log "Skipped '$($File.Name)'." "Cyan"
-                if (-not [string]::IsNullOrWhiteSpace($Script:NextVideoTarget)) {
-                    break
-                }
+                if (-not [string]::IsNullOrWhiteSpace($Script:NextVideoTarget)) { break }
             } elseif ($Script:IsRunning -and $ExitCode -ne 0) {
                 Write-Log "FFmpeg exited with code $ExitCode on '$($File.Name)'. Advancing in 3s..." "Yellow"
                 Wait-Responsive -Seconds 3
@@ -422,6 +392,7 @@ try {
         $Script:FfmpegProcess.Dispose()
         $Script:FfmpegProcess = $null
     }
+    Remove-Item Env:\FFREPORT -ErrorAction SilentlyContinue
     $TrayIcon.Visible = $false
     $TrayIcon.Dispose()
     Set-ConsoleVisibility $true

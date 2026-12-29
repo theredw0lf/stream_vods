@@ -133,9 +133,16 @@ function Write-Log {
 function Stop-ActiveFfmpeg {
     if ($Script:FfmpegProcess -and -not $Script:FfmpegProcess.HasExited) {
         try {
-            $Script:FfmpegProcess.Kill()
-            [void]$Script:FfmpegProcess.WaitForExit(3000)
-        } catch { }
+            $Script:FfmpegProcess.StandardInput.WriteLine("q")
+            $Script:FfmpegProcess.StandardInput.Flush()
+            $Script:FfmpegProcess.StandardInput.Close()
+            if (-not $Script:FfmpegProcess.WaitForExit(4000)) {
+                $Script:FfmpegProcess.Kill()
+                [void]$Script:FfmpegProcess.WaitForExit(2000)
+            }
+        } catch {
+            try { $Script:FfmpegProcess.Kill() } catch { }
+        }
     }
 }
 
@@ -294,7 +301,6 @@ try {
 
             $ArgList = New-Object System.Collections.Generic.List[string]
             $ArgList.AddRange([string[]]@(
-                "-nostdin",
                 "-nostats", "-loglevel", "warning"
             ))
 
@@ -354,12 +360,13 @@ try {
             Write-Log "Streaming: $($File.Name) (Audio: $HasAudio)" "Green"
 
             $Psi = New-Object System.Diagnostics.ProcessStartInfo
-            $Psi.FileName               = "ffmpeg"
-            $Psi.Arguments              = ($ArgList -join " ")
-            $Psi.UseShellExecute        = $false
-            $Psi.CreateNoWindow         = $true
-            $Psi.RedirectStandardError  = $false
-            $Psi.RedirectStandardOutput = $false
+			$Psi.FileName               = "ffmpeg"
+			$Psi.Arguments              = ($ArgList -join " ")
+			$Psi.UseShellExecute        = $false
+			$Psi.CreateNoWindow         = $true
+			$Psi.RedirectStandardInput  = $true
+			$Psi.RedirectStandardError  = $false
+			$Psi.RedirectStandardOutput = $false
 
             $Script:FfmpegProcess = [System.Diagnostics.Process]::Start($Psi)
             try {

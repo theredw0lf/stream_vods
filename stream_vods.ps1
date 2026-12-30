@@ -9,16 +9,16 @@
     Compatible with Windows 10 and Windows 11 (PowerShell 5.1+ and 7+).
 
     Key behaviors:
-      - Non-blocking FFmpeg execution: Disables .NET stderr pipe redirection
-        and passes -nostdin so PowerShell never stalls FFmpeg or hangs on Skip.
-      - Low-latency NVENC & RTMP tuning: Uses -tune ll, -rc-lookahead 0, -bf 0,
-        1x VBV bufsize, -fflags +nobuffer+genpts, -sws_flags fast_bilinear, and
-        -flush_packets 1 to prevent multi-second buffering spikes.
-      - Process priority protection: Sets ffmpeg.exe to AboveNormal priority so
+- Non-blocking FFmpeg execution: Disables .NET stderr pipe redirection
+        so PowerShell never stalls FFmpeg or hangs on Skip.
+- Low-latency NVENC & RTMP tuning: Uses p2 preset, strict CBR (-minrate/-maxrate),
+        2x VBV bufsize, -fflags +genpts, 10s initial burst, -max_interleave_delta 0,
+        and -sws_flags fast_bilinear to prevent buffer starvation.
+- Process priority protection: Sets ffmpeg.exe to AboveNormal priority so
         Windows does not throttle the hidden background encoder.
-      - Silent audio fallback: Probes each file with ffprobe (unless -SkipAudioCheck
+- Silent audio fallback: Probes each file with ffprobe (unless -SkipAudioCheck
         is set) and injects a synthetic stereo silent track if no audio is present.
-      - Direct warning logging: Uses FFREPORT (level 24) so FFmpeg writes warnings
+- Direct warning logging: Uses FFREPORT (level 24) so FFmpeg writes warnings
         directly to disk without pipe backpressure.
 
 .PARAMETER VodFolder
@@ -76,7 +76,7 @@ param(
     [int]$Height         = 1080,
     [int]$Fps            = 60,
     [string]$Bitrate     = "4500k",
-    [string]$Preset      = "p4",
+    [string]$Preset      = "p2",
     [string]$StartVideo  = "",
     [switch]$Shuffle,
     [switch]$StartHidden,
@@ -305,9 +305,18 @@ try {
             ))
 
             if ($SupportsBurst) {
-                $ArgList.AddRange([string[]]@("-readrate", "1", "-readrate_initial_burst", "3"))
+                $ArgList.AddRange([string[]]@(
+                    "-fflags", "+genpts",
+                    "-thread_queue_size", "1024",
+                    "-readrate", "1",
+                    "-readrate_initial_burst", "10"
+                ))
             } else {
-                $ArgList.Add("-re")
+                $ArgList.AddRange([string[]]@(
+                    "-fflags", "+genpts",
+                    "-thread_queue_size", "1024",
+                    "-re"
+                ))
             }
 
             $ArgList.AddRange([string[]]@("-i", "`"$($File.FullName)`""))
@@ -315,7 +324,7 @@ try {
             if (-not $HasAudio) {
                 Write-Log "No audio stream in '$($File.Name)'; injecting silent stereo track." "Yellow"
                 $ArgList.AddRange([string[]]@(
-                    "-re",
+                    "-thread_queue_size", "1024",
                     "-f", "lavfi",
                     "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                     "-shortest"
@@ -341,6 +350,7 @@ try {
                 "-preset", $Preset,
                 "-rc", "cbr",
                 "-b:v", $Bitrate,
+                "-minrate", $Bitrate,
                 "-maxrate", $Bitrate,
                 "-bufsize", $BufSize,
                 "-g", "$KeyframeInt",
@@ -352,6 +362,7 @@ try {
                 "-ar", "48000",
                 "-ac", "2",
                 "-max_muxing_queue_size", "1024",
+                "-max_interleave_delta", "0",
                 "-flvflags", "no_duration_filesize",
                 "-f", "flv",
                 "`"$StreamUrl`""
@@ -360,13 +371,13 @@ try {
             Write-Log "Streaming: $($File.Name) (Audio: $HasAudio)" "Green"
 
             $Psi = New-Object System.Diagnostics.ProcessStartInfo
-			$Psi.FileName               = "ffmpeg"
-			$Psi.Arguments              = ($ArgList -join " ")
-			$Psi.UseShellExecute        = $false
-			$Psi.CreateNoWindow         = $true
-			$Psi.RedirectStandardInput  = $true
-			$Psi.RedirectStandardError  = $false
-			$Psi.RedirectStandardOutput = $false
+            $Psi.FileName               = "ffmpeg"
+            $Psi.Arguments              = ($ArgList -join " ")
+            $Psi.UseShellExecute        = $false
+            $Psi.CreateNoWindow         = $true
+            $Psi.RedirectStandardInput  = $true
+            $Psi.RedirectStandardError  = $false
+            $Psi.RedirectStandardOutput = $false
 
             $Script:FfmpegProcess = [System.Diagnostics.Process]::Start($Psi)
             try {
